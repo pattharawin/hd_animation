@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Dialysis Mass Balance Sandbox v6.0</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; display: flex; flex-direction: column; align-items: center; background: #050505; color: #fff; margin: 0; padding: 20px; }
+        .card { background: #151515; padding: 25px; border-radius: 15px; width: 900px; border: 1px solid #333; }
+        .visualizer-container { position: relative; height: 280px; background: #000; border-radius: 12px; margin: 20px 0; border: 2px solid #444; overflow: hidden; }
+        canvas { position: absolute; top: 0; left: 0; }
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; background: #222; padding: 20px; border-radius: 12px; }
+        .stat-card { background: #111; padding: 10px; border-radius: 8px; text-align: center; border: 1px solid #333; }
+        .val { font-size: 1.2em; font-weight: bold; color: #00e5ff; }
+        input[type="range"] { width: 100%; accent-color: #00e5ff; cursor: pointer; }
+        .label-red { color: #ff5252; font-weight: bold; }
+        .label-blue { color: #00e5ff; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2 style="margin:0; font-weight: 300;">Hemodialysis: Precision Mass Balance Model</h2>
+    
+    <div class="visualizer-container">
+        <canvas id="flowCanvas"></canvas>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px;">
+        <div class="stat-card"><span>Qa (Supply)</span><div id="qaDisp" class="val">300</div></div>
+        <div class="stat-card"><span>Qb (Demand)</span><div id="qbDisp" class="val">350</div></div>
+        <div class="stat-card"><span class="label-red">Recirc. Flow</span><div id="recircFlowDisp" class="val" style="color:#ff5252">50</div></div>
+        <div class="stat-card"><span class="label-blue">Effective Qb</span><div id="effQbDisp" class="val" style="color:#4caf50">300</div></div>
+    </div>
+
+    <div class="controls">
+        <div class="control-group">
+            <label class="label-red">Access Flow (Qa):</label>
+            <input type="range" id="qaInput" min="50" max="1000" value="300">
+        </div>
+        <div class="control-group">
+            <label class="label-blue">Pump Flow (Qb):</label>
+            <input type="range" id="qbInput" min="50" max="800" value="350">
+        </div>
+        <div class="control-group" style="grid-column: span 2;">
+            <label>Needle Distance:</label>
+            <input type="range" id="distInput" min="50" max="450" value="250">
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('flowCanvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = 900; canvas.height = 280;
+
+    let particles = [];
+    const qaIn = document.getElementById('qaInput');
+    const qbIn = document.getElementById('qbInput');
+    const distIn = document.getElementById('distInput');
+
+    class Particle {
+        constructor(x, isClean = false) {
+            this.x = x;
+            this.y = 140 + (Math.random() - 0.5) * 40;
+            this.size = 3;
+            this.isClean = isClean;
+            this.shouldRecirculate = false; // จะถูกกำหนดเมื่อพ่นออกจาก Venous
+        }
+        draw() {
+            ctx.fillStyle = this.isClean ? '#00e5ff' : '#d32f2f';
+            if(this.isClean) { ctx.shadowBlur = 5; ctx.shadowColor = '#00e5ff'; }
+            ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI*2); ctx.fill();
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    function animate() {
+        ctx.fillStyle = '#000'; ctx.fillRect(0,0,900,280);
+
+        const qa = parseInt(qaIn.value);
+        const qb = parseInt(qbIn.value);
+        const dist = parseInt(distIn.value);
+        const venX = 700;
+        const artX = venX - dist;
+        
+        const diff = Math.max(0, qb - qa);
+        const recircRatio = qb > 0 ? diff / qb : 0;
+
+        // UI
+        document.getElementById('qaDisp').innerText = qa + " mL/min";
+        document.getElementById('qbDisp').innerText = qb + " mL/min";
+        document.getElementById('recircFlowDisp').innerText = diff + " mL/min";
+        document.getElementById('effQbDisp').innerText = (qb - diff) + " mL/min";
+
+        // Draw Vessel
+        ctx.fillStyle = '#111'; ctx.fillRect(0, 115, 900, 50);
+
+        // Emit Red Blood (Systemic)
+        if(Math.random() < (qa/150)) particles.push(new Particle(-10, false));
+
+        // Draw Needles
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#ff5252'; ctx.beginPath(); ctx.moveTo(artX, 140); ctx.lineTo(artX, 70); ctx.stroke();
+        ctx.strokeStyle = '#00e5ff'; ctx.beginPath(); ctx.moveTo(venX, 140); ctx.lineTo(venX, 70); ctx.stroke();
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i];
+            let speed = qa / 150 + 1;
+
+            if (p.shouldRecirculate && p.x >= artX && p.x <= venX) {
+                // ย้อนกลับเฉพาะตัวที่ถูกเลือก
+                p.x -= (diff / 30) + 2;
+                p.y += (140 - p.y) * 0.1;
+            } else {
+                // ไหลไปข้างหน้าตามปกติ
+                p.x += speed;
+            }
+
+            // เมื่อถึงเข็ม Arterial (ดูดเข้าเครื่อง)
+            if (Math.abs(p.x - artX) < 10) {
+                if (Math.random() < (qb/800)) {
+                    p.x = venX; // ย้ายไปพ่นออกที่ Venous
+                    p.isClean = true;
+                    // ตัดสินใจที่จุดนี้เลยว่าจะให้ตัวนี้ Recirculate กลับมาไหม (ตามสัดส่วน Mass Balance)
+                    p.shouldRecirculate = Math.random() < recircRatio;
+                }
+            }
+
+            p.draw();
+            if (p.x > 950 || p.x < -50) particles.splice(i, 1);
+        }
+        requestAnimationFrame(animate);
+    }
+    animate();
+</script>
+
+</body>
+</html>
